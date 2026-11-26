@@ -72,6 +72,21 @@ async function ensureStyle(style: string): Promise<void> {
   await loading;
 }
 
+export interface FormattedRun {
+  text: string;
+  italics?: boolean;
+  bold?: boolean;
+  underline?: boolean;
+  superScript?: boolean;
+  subScript?: boolean;
+  smallCaps?: boolean;
+}
+
+export interface FormattedEntry {
+  text: string;
+  runs: FormattedRun[];
+}
+
 export async function formatReference(reference: Reference, style: string): Promise<string> {
   try {
     await ensureStyle(style);
@@ -83,7 +98,88 @@ export async function formatReference(reference: Reference, style: string): Prom
   }
 }
 
-export async function formatBibliography(references: Reference[], style: string): Promise<string[]> {
+type RunStyle = Omit<FormattedRun, "text">;
+
+function sameRunStyle(a: RunStyle, b: RunStyle): boolean {
+  return (
+    Boolean(a.italics) === Boolean(b.italics) &&
+    Boolean(a.bold) === Boolean(b.bold) &&
+    Boolean(a.underline) === Boolean(b.underline) &&
+    Boolean(a.superScript) === Boolean(b.superScript) &&
+    Boolean(a.subScript) === Boolean(b.subScript) &&
+    Boolean(a.smallCaps) === Boolean(b.smallCaps)
+  );
+}
+
+function applyElementStyle(el: Element, parentStyle: RunStyle): RunStyle {
+  const next: RunStyle = { ...parentStyle };
+  const tag = el.tagName.toLowerCase();
+  if (tag === "i" || tag === "em" || tag === "cite") next.italics = true;
+  if (tag === "b" || tag === "strong") next.bold = true;
+  if (tag === "u") next.underline = true;
+  if (tag === "sup") next.superScript = true;
+  if (tag === "sub") next.subScript = true;
+
+  const inlineStyle = el.getAttribute("style");
+  if (inlineStyle) {
+    if (/font-style\s*:\s*italic/i.test(inlineStyle)) next.italics = true;
+    else if (/font-style\s*:\s*normal/i.test(inlineStyle)) next.italics = false;
+
+    if (/font-weight\s*:\s*(bold|[6-9]00)/i.test(inlineStyle)) next.bold = true;
+    else if (/font-weight\s*:\s*(normal|400)/i.test(inlineStyle)) next.bold = false;
+
+    if (/text-decoration[^;]*underline/i.test(inlineStyle)) next.underline = true;
+    if (/font-variant\s*:\s*small-caps/i.test(inlineStyle)) next.smallCaps = true;
+  }
+  return next;
+}
+
+function extractEntryRuns(entryEl: Element): FormattedEntry | null {
+  const rightInline = entryEl.querySelector(".csl-right-inline");
+  const root: Element = rightInline || entryEl;
+  const rawRuns: FormattedRun[] = [];
+
+  function walk(node: Node, style: RunStyle) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const value = (node.textContent || "").replace(/\s+/g, " ");
+      if (!value) return;
+      const last = rawRuns[rawRuns.length - 1];
+      if (last && sameRunStyle(last, style)) {
+        last.text += value;
+      } else {
+        rawRuns.push({ text: value, ...style });
+      }
+      return;
+    }
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const el = node as Element;
+      if (el.classList.contains("csl-left-margin")) return;
+      const nextStyle = applyElementStyle(el, style);
+      el.childNodes.forEach((child) => walk(child, nextStyle));
+    }
+  }
+
+  walk(root, {});
+
+  while (rawRuns.length && !rawRuns[0].text.trim()) rawRuns.shift();
+  if (rawRuns.length) {
+    rawRuns[0].text = rawRuns[0].text.replace(/^\s+/, "");
+    if (!rightInline) {
+      rawRuns[0].text = rawRuns[0].text.replace(/^\s*\[?\d+\]?[.)]\s*/, "");
+    }
+  }
+  while (rawRuns.length && !rawRuns[0].text) rawRuns.shift();
+  while (rawRuns.length && !rawRuns[rawRuns.length - 1].text.trim()) rawRuns.pop();
+  if (rawRuns.length) {
+    rawRuns[rawRuns.length - 1].text = rawRuns[rawRuns.length - 1].text.replace(/\s+$/, "");
+  }
+
+  const text = rawRuns.map((run) => run.text).join("").trim();
+  if (!text) return null;
+  return { text, runs: rawRuns };
+}
+
+export async function formatBibliography(references: Reference[], style: string): Promise<FormattedEntry[]> {
   if (!references.length) return [];
   try {
     await ensureStyle(style);
@@ -92,12 +188,12 @@ export async function formatBibliography(references: Reference[], style: string)
     const rendered = String(cite.format("bibliography", { format: "html", style, lang: "en-US", nosort: true }));
     const parsed = new DOMParser().parseFromString(rendered, "text/html");
     const entries = Array.from(parsed.querySelectorAll(".csl-entry"))
-      .map((entry) => (entry.textContent || "").replace(/\s+/g, " ").replace(/^\s*\[?\d+\]?[.)]\s*/, "").trim())
-      .filter(Boolean);
+      .map(extractEntryRuns)
+      .filter((entry): entry is FormattedEntry => entry !== null);
     if (entries.length === references.length) return entries;
-    return references.map((reference) => fallbackFormat(reference, style));
+    return references.map((reference) => fallbackFormatEntry(reference, style));
   } catch {
-    return references.map((reference) => fallbackFormat(reference, style));
+    return references.map((reference) => fallbackFormatEntry(reference, style));
   }
 }
 
@@ -109,26 +205,84 @@ export function formatInText(reference: Reference, style: string, index = 0): st
   return `(${author}, ${year})`;
 }
 
-export function fallbackFormat(reference: Reference, style: string): string {
+export function fallbackFormatEntry(reference: Reference, style: string): FormattedEntry {
   const authors = reference.authors?.length
     ? reference.authors.map((person) => person.literal || [person.family, person.given].filter(Boolean).join(", ")).join(", ")
     : "Unknown author";
   const year = reference.year || "n.d.";
   const title = reference.title || "Untitled source";
-  const source = reference.containerTitle ? ` ${reference.containerTitle}` : "";
+  const hasContainer = Boolean(reference.containerTitle);
   const volume = reference.volume ? `, ${reference.volume}` : "";
   const issue = reference.issue ? `(${reference.issue})` : "";
   const pages = reference.pages ? `, ${reference.pages}` : "";
   const doi = reference.DOI ? ` https://doi.org/${reference.DOI.replace(/^https?:\/\/(dx\.)?doi\.org\//i, "")}` : "";
   const url = reference.URL ? ` ${reference.URL}` : "";
+  const link = doi || url;
+
+  const runs: FormattedRun[] = [];
+  const push = (text: string, italics = false) => {
+    if (!text) return;
+    const last = runs[runs.length - 1];
+    if (last && Boolean(last.italics) === italics) {
+      last.text += text;
+    } else {
+      runs.push(italics ? { text, italics: true } : { text });
+    }
+  };
+
   if (["ieee", "vancouver", "nature", "american-medical-association"].includes(style)) {
-    return `${authors}. ${title}.${source ? `${source}.` : ""} ${year}${volume}${issue}${pages}.${doi || url}`.replace(/\s+/g, " ").trim();
+    push(`${authors}. `);
+    push(hasContainer ? `${title}.` : title, !hasContainer);
+    if (hasContainer) {
+      push(" ");
+      push(reference.containerTitle!, true);
+      push(".");
+    } else {
+      push(".");
+    }
+    push(` ${year}${volume}${issue}${pages}.${link}`.replace(/\s+/g, " "));
+  } else if (style === "modern-language-association") {
+    push(`${authors}. `);
+    if (hasContainer) {
+      push(`“${title}.” `);
+      push(reference.containerTitle!, true);
+      push(`, ${year}${pages ? `, pp. ${reference.pages}` : ""}.${link}`);
+    } else {
+      push(title, true);
+      push(`. ${year}${pages ? `, pp. ${reference.pages}` : ""}.${link}`);
+    }
+  } else if (style === "chicago-fullnote-bibliography") {
+    push(`${authors}. `);
+    if (hasContainer) {
+      push(`“${title}.” `);
+      push(reference.containerTitle!, true);
+      push(`. ${year}.${link}`);
+    } else {
+      push(title, true);
+      push(`. ${year}.${link}`);
+    }
+  } else {
+    push(`${authors} (${year}). `);
+    if (hasContainer) {
+      push(`${title}. `);
+      push(reference.containerTitle!, true);
+      if (reference.volume) {
+        push(", ");
+        push(reference.volume, true);
+      }
+      push(`${issue}${pages}.${link}`);
+    } else {
+      push(title, true);
+      push(`.${volume}${issue}${pages}.${link}`);
+    }
   }
-  if (style === "modern-language-association") {
-    return `${authors}. “${title}.”${source ? ` ${source},` : ""} ${year}${pages ? `, pp. ${reference.pages}` : ""}.${doi || url}`.trim();
-  }
-  if (style === "chicago-fullnote-bibliography") return `${authors}. “${title}.”${source ? ` ${source}.` : ""} ${year}.${doi || url}`.trim();
-  return `${authors} (${year}). ${title}.${source ? ` ${source}.` : ""}${volume}${issue}${pages}.${doi || url}`.replace(/\s+/g, " ").trim();
+
+  const text = runs.map((run) => run.text).join("").replace(/\s+/g, " ").trim();
+  return { text, runs };
+}
+
+export function fallbackFormat(reference: Reference, style: string): string {
+  return fallbackFormatEntry(reference, style).text;
 }
 
 export function toRis(reference: Reference): string {

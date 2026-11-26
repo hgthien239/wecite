@@ -6,6 +6,7 @@ import {
   useMemo,
   useState,
   type ChangeEvent,
+  type ReactNode,
 } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -56,6 +57,8 @@ import {
   fromCsl,
   toBibtex,
   toRis,
+  type FormattedEntry,
+  type FormattedRun,
 } from "@/lib/citations";
 import {
   authorLabel,
@@ -120,7 +123,7 @@ export function ProjectClient({ projectId }: { projectId: string }) {
   const [toast, setToast] = useState("");
   const [copied, setCopied] = useState(false);
   const [importing, setImporting] = useState(false);
-  const [formats, setFormats] = useState<string[]>([]);
+  const [formats, setFormats] = useState<FormattedEntry[]>([]);
   const [formatsLoading, setFormatsLoading] = useState(false);
 
   useEffect(() => {
@@ -223,7 +226,12 @@ export function ProjectClient({ projectId }: { projectId: string }) {
       })
       .catch(() => {
         if (active)
-          setFormats(sortedReferences.map((reference) => reference.title));
+          setFormats(
+            sortedReferences.map((reference) => ({
+              text: reference.title,
+              runs: [{ text: reference.title }],
+            })),
+          );
       })
       .finally(() => {
         if (active) setFormatsLoading(false);
@@ -328,7 +336,9 @@ export function ProjectClient({ projectId }: { projectId: string }) {
       "american-medical-association",
     ].includes(style);
     const text = formats
-      .map((entry, index) => (isNumbered ? `${index + 1}. ${entry}` : entry))
+      .map((entry, index) =>
+        isNumbered ? `${index + 1}. ${entry.text}` : entry.text,
+      )
       .join("\n\n");
     try {
       await navigator.clipboard.writeText(text);
@@ -369,11 +379,29 @@ export function ProjectClient({ projectId }: { projectId: string }) {
         (entry, index) =>
           new Paragraph({
             children: [
-              new TextRun({
-                text: `${numericStyle ? `${index + 1}. ` : ""}${entry.replace(/^\s*\[?\d+\]?[.)]\s*/, "")}`,
-                font: "Times New Roman",
-                size: 24,
-              }),
+              ...(numericStyle
+                ? [
+                    new TextRun({
+                      text: `${index + 1}. `,
+                      font: "Times New Roman",
+                      size: 24,
+                    }),
+                  ]
+                : []),
+              ...entry.runs.map(
+                (run) =>
+                  new TextRun({
+                    text: run.text,
+                    italics: run.italics,
+                    bold: run.bold,
+                    underline: run.underline ? {} : undefined,
+                    superScript: run.superScript,
+                    subScript: run.subScript,
+                    smallCaps: run.smallCaps,
+                    font: "Times New Roman",
+                    size: 24,
+                  }),
+              ),
             ],
             indent: { left: 720, hanging: 360 },
             spacing: { after: 180, line: 360 },
@@ -773,7 +801,7 @@ export function ProjectClient({ projectId }: { projectId: string }) {
                         <FileText size={16} />
                         <span>
                           <strong>Microsoft Word</strong>
-                          <small>.docx · Có định dạng treo dòng</small>
+                          <small>.docx</small>
                         </span>
                       </button>
                       <button onClick={exportBibtex}>
@@ -794,7 +822,7 @@ export function ProjectClient({ projectId }: { projectId: string }) {
                         <FileJson size={16} />
                         <span>
                           <strong>JSON</strong>
-                          <small>.json · Sao lưu dữ liệu</small>
+                          <small>Sao lưu dữ liệu</small>
                         </span>
                       </button>
                     </div>
@@ -876,7 +904,11 @@ export function ProjectClient({ projectId }: { projectId: string }) {
                         ? `${index + 1}.`
                         : ""}
                     </span>
-                    <p>{entry}</p>
+                    <p>
+                      {entry.runs.map((run, runIndex) =>
+                        renderFormattedRun(run, runIndex),
+                      )}
+                    </p>
                     <button
                       title="Sao chép trích dẫn trong bài"
                       onClick={() => {
@@ -1063,6 +1095,19 @@ function safeDomain(value: string): string {
   } catch {
     return value;
   }
+}
+
+function renderFormattedRun(run: FormattedRun, key: number) {
+  let content: ReactNode = run.text;
+  if (run.italics) content = <em>{content}</em>;
+  if (run.bold) content = <strong>{content}</strong>;
+  if (run.underline) content = <u>{content}</u>;
+  if (run.superScript) content = <sup>{content}</sup>;
+  if (run.subScript) content = <sub>{content}</sub>;
+  if (run.smallCaps) {
+    content = <span style={{ fontVariant: "small-caps" }}>{content}</span>;
+  }
+  return <span key={key}>{content}</span>;
 }
 
 function safeFilename(value: string): string {
