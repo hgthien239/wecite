@@ -1,0 +1,21 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // WeCite uses a 256-bit random share ID as a bearer key.
+    // There is deliberately no root collection listing and no Firebase Auth.
+    function hasValidShareId(projectId) {
+      return projectId.matches('^[A-Za-z0-9_-]{43}$');
+    }
+
+    match /projects/{projectId} {
+      allow get, create, update: if hasValidShareId(projectId);
+      allow list, delete: if false;
+
+      match /references/{referenceId} {
+        // A project link grants shared read/write access to its references.
+        allow get, list, create, update, delete: if hasValidShareId(projectId);
+      }
+    }
+  }
+}
